@@ -3,6 +3,7 @@ package dev.devce.rocketnautics.content.blocks.parachute;
 import com.simibubi.create.foundation.blockEntity.SmartBlockEntity;
 import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
@@ -57,7 +58,7 @@ public class ParachuteCaseBlockEntity extends SmartBlockEntity implements BlockE
         if (physicsPoints == null) {
             physicsPoints = new float[4][segs + 1][6];
             for (int r = 0; r < 4; r++) {
-                float bx = 0.5f, by = 1.0f, bz = 0.5f;
+                float bx = 0.5f, by = -0.2f, bz = 0.5f;
                 float tx = cornersLocal[r].x(), ty = cornersLocal[r].y(), tz = cornersLocal[r].z();
                 for (int i = 0; i <= segs; i++) {
                     float t = (float) i / segs;
@@ -72,18 +73,36 @@ public class ParachuteCaseBlockEntity extends SmartBlockEntity implements BlockE
         return physicsPoints;
     }
 
-    public void stepPhysics(float gravity, float damping, org.joml.Vector3f[] cornersLocal, int segs) {
+    public void stepPhysics(float gravity, float damping, org.joml.Vector3f[] cornersLocal, int segs, boolean landed, float floorY) {
         if (physicsPoints == null) return;
         
-        // Hardcode rest length based on fully deployed state (Y=8.0)
-        // length = sqrt(2^2 + 8^2 + 2^2) = sqrt(72) = 8.485f
-        float restLen = 8.48528f / segs;
-
         for (int r = 0; r < 4; r++) {
             float[][] pts = physicsPoints[r];
             int last = segs;
-            float bx = 0.5f, by = 1.0f, bz = 0.5f;
+            
+            // Client-side safety: if server hasn't synced heights yet, calculate them locally
+            if (hasLanded && worldGroundY < -90.0f && level != null) {
+                worldGroundY = (float)level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, 
+                    (int)(worldPosition.getX() + driftX), (int)(worldPosition.getZ() + driftZ));
+                int[][] CORNERS_ = { { -2, 2 }, { 2, 2 }, { -2, -2 }, { 2, -2 } };
+                for (int i=0; i<4; i++) cornerWorldYs[i] = (float)level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, 
+                    (int)(worldPosition.getX() + driftX + CORNERS_[i][0]), (int)(worldPosition.getZ() + driftZ + CORNERS_[i][1]));
+            }
+
+            float bx = (r == 0 || r == 2) ? 0.2f : 0.8f;
+            float bz = (r == 0 || r == 1) ? 0.8f : 0.2f;
+            float by = -0.2f;
+            
+            // Prevent anchor from being underground
+            if (by < floorY) by = floorY;
+
             float tx = cornersLocal[r].x(), ty = cornersLocal[r].y(), tz = cornersLocal[r].z();
+
+            // Dynamic rest length based on current distance (capped at max 8.48m)
+            // This prevents ropes from 'bunching up' when landing
+            float dx_ = tx - bx, dy_ = ty - by, dz_ = tz - bz;
+            float actualDist = (float) Math.sqrt(dx_*dx_ + dy_*dy_ + dz_*dz_);
+            float restLen = Math.min(8.48528f, actualDist) / segs;
 
             // Damped verlet integration
             for (int i = 1; i < last; i++) {
@@ -114,11 +133,26 @@ public class ParachuteCaseBlockEntity extends SmartBlockEntity implements BlockE
                     if (i+1<last) { b[0]-=corX; b[1]-=corY; b[2]-=corZ; }
                 }
                 
-                // Floor collision so ropes pile up on the case instead of clipping through
+                // Floor collision (Must be last to be final authority)
                 for (int i = 1; i < last; i++) {
-                    if (pts[i][1] < 1.0f) pts[i][1] = 1.0f;
+                    if (pts[i][1] < floorY) {
+                        pts[i][1] = floorY;
+                        // Kill vertical velocity if hitting floor
+                        if (pts[i][4] > pts[i][1]) pts[i][4] = pts[i][1];
+                    }
                 }
 
+                if (landed) { 
+                    for (int i = 1; i < last; i++) {
+                        // Aggressive damping to stop jitter on ground
+                        pts[i][0] = pts[i][3] + (pts[i][0] - pts[i][3]) * 0.1f;
+                        pts[i][1] = pts[i][4] + (pts[i][1] - pts[i][4]) * 0.1f;
+                        pts[i][2] = pts[i][5] + (pts[i][2] - pts[i][5]) * 0.1f;
+                        // Re-clamp after damping
+                        if (pts[i][1] < floorY) pts[i][1] = floorY;
+                    }
+                }
+                
                 pts[0][0]=bx; pts[0][1]=by; pts[0][2]=bz;
                 pts[last][0]=tx; pts[last][1]=ty; pts[last][2]=tz;
             }
@@ -149,12 +183,16 @@ public class ParachuteCaseBlockEntity extends SmartBlockEntity implements BlockE
     public boolean hasLanded = false;
     public float worldGroundY = -100.0f; // Track ground level for rendering
     public float minLocalY = -20.0f;    // Minimum local Y to stay above ground
+    public float driftX = 0, driftZ = 0; // Horizontal drift from wind
+    public float[] cornerWorldYs = new float[4]; // Ground Y for each corner
+    private BlockPos groundCanopyPos = null;
 
     @Override
     public void sable$physicsTick(ServerSubLevel subLevel, RigidBodyHandle handle, double dt) {
         BlockState state = getBlockState();
         if (!state.hasProperty(ParachuteCaseBlock.OPEN) || !state.getValue(ParachuteCaseBlock.OPEN)) {
             this.hasLanded = false; 
+            this.removeGroundCanopy(subLevel.getLevel());
             return;
         }
         if (!hasParachute()) return;
@@ -171,7 +209,10 @@ public class ParachuteCaseBlockEntity extends SmartBlockEntity implements BlockE
         this.minLocalY = (float)(groundY - worldPos.y);
 
         if (height > 25.0) {
+            if (this.hasLanded) this.removeGroundCanopy(subLevel.getLevel());
             this.hasLanded = false;
+            this.driftX = 0;
+            this.driftZ = 0;
         }
 
         // Falling if vertical velocity is downward and speed is significant
@@ -181,44 +222,52 @@ public class ParachuteCaseBlockEntity extends SmartBlockEntity implements BlockE
         if (this.isFalling && !nowFalling && height < 15.0) {
             this.hasLanded = true;
             this.worldGroundY = (float) groundY;
+            
+            // WIND DRIFT: Offset the landing spot so it doesn't fall ON the rocket
+            Level mainLevel = subLevel.getLevel();
+            net.minecraft.util.RandomSource random = mainLevel.getRandom();
+            double angle = random.nextDouble() * Math.PI * 2;
+            double driftDist = 5.0 + random.nextDouble() * 4.0; // 5-9 blocks away
+            this.driftX = (float)(Math.cos(angle) * driftDist);
+            this.driftZ = (float)(Math.sin(angle) * driftDist);
+            
+            // Find ground height at the offset position
+            int targetX = (int)worldPos.x + (int)this.driftX;
+            int targetZ = (int)worldPos.z + (int)this.driftZ;
+            int targetY = mainLevel.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, targetX, targetZ);
+            this.worldGroundY = (float) targetY;
+            
+            BlockPos gPos = new BlockPos(targetX, targetY, targetZ);
+            this.placeGroundCanopy(mainLevel, gPos);
+            
+            // Calculate specific ground Y for each corner
+            int[][] CORNERS = { { -2, 2 }, { 2, 2 }, { -2, -2 }, { 2, -2 } };
+            for (int r = 0; r < 4; r++) {
+                this.cornerWorldYs[r] = (float) mainLevel.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, 
+                    targetX + CORNERS[r][0], targetZ + CORNERS[r][1]);
+            }
+
             setChanged();
-            subLevel.getLevel().sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
+            mainLevel.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
         }
         
         // Lock to collapsed state if landed
         if (this.hasLanded) {
             nowFalling = false;
+            
+            // Check if ground blocks are still there (Dismantling)
+            if (this.groundCanopyPos != null && subLevel.getLevel().getGameTime() % 20 == 0) {
+                if (subLevel.getLevel().getBlockState(this.groundCanopyPos).isAir()) {
+                    this.destroyParachute();
+                    return;
+                }
+            }
         }
 
         if (this.isFalling != nowFalling) {
             this.isFalling = nowFalling;
             setChanged();
             subLevel.getLevel().sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
-        }
-
-        // --- Interactive Breaking Logic ---
-        if (this.isFalling && this.canopyY > 7.8f) {
-            BlockPos canopyPos = worldPosition.above(8);
-            Level shipLevel = subLevel.getLevel();
-            if (shipLevel.getBlockState(canopyPos).isAir()) {
-                // If the canopy was already placed and now it's air, it was broken!
-                if (shipLevel.getGameTime() % 10 == 0) { // Slight delay to allow placement
-                     this.destroyParachute();
-                     return;
-                }
-            } else if (shipLevel.getBlockState(canopyPos).is(net.minecraft.world.level.block.Blocks.AIR)) {
-                 // redundant check
-            } else if (!shipLevel.getBlockState(canopyPos).is(net.minecraft.world.level.block.Blocks.WHITE_WOOL)) {
-                // Place wool if not there yet
-                for (int x = -2; x <= 2; x++) {
-                    for (int z = -2; z <= 2; z++) {
-                        BlockPos p = canopyPos.offset(x, 0, z);
-                        if (shipLevel.getBlockState(p).isAir()) {
-                            shipLevel.setBlock(p, net.minecraft.world.level.block.Blocks.WHITE_WOOL.defaultBlockState(), 3);
-                        }
-                    }
-                }
-            }
         }
 
         if (speed < 0.05) return;
@@ -235,6 +284,55 @@ public class ParachuteCaseBlockEntity extends SmartBlockEntity implements BlockE
         handle.applyImpulseAtPoint(center, local);
     }
 
+    private void placeGroundCanopy(Level level, BlockPos center) {
+        this.groundCanopyPos = center;
+        for (int x = -2; x <= 2; x++) {
+            for (int z = -2; z <= 2; z++) {
+                int px = center.getX() + x;
+                int pz = center.getZ() + z;
+                
+                // Scan down to find the true solid ground, ignoring foliage
+                BlockPos target = null;
+                for (int y = center.getY() + 2; y > center.getY() - 15; y--) {
+                    BlockPos p = new BlockPos(px, y, pz);
+                    BlockState s = level.getBlockState(p);
+                    if (!s.isAir() && !s.canBeReplaced() && s.isFaceSturdy(level, p, Direction.UP)) {
+                        target = p.above();
+                        break;
+                    }
+                }
+                
+                if (target != null) {
+                    BlockState cur = level.getBlockState(target);
+                    // Replace ANY replaceable block (flowers, tall grass, snow)
+                    if (cur.isAir() || cur.canBeReplaced()) {
+                        level.setBlock(target, net.minecraft.world.level.block.Blocks.WHITE_WOOL.defaultBlockState(), 3);
+                    }
+                }
+            }
+        }
+    }
+
+    private void removeGroundCanopy(Level level) {
+        if (this.groundCanopyPos == null) return;
+        for (int x = -2; x <= 2; x++) {
+            for (int z = -2; z <= 2; z++) {
+                int px = this.groundCanopyPos.getX() + x;
+                int pz = this.groundCanopyPos.getZ() + z;
+                int gy = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, px, pz);
+                
+                // Check a small range for carpet cleanup
+                for (int dy = -1; dy <= 2; dy++) {
+                    BlockPos p = new BlockPos(px, gy + dy, pz);
+                    if (level.getBlockState(p).is(net.minecraft.world.level.block.Blocks.WHITE_WOOL)) {
+                        level.setBlock(p, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), 3);
+                    }
+                }
+            }
+        }
+        this.groundCanopyPos = null;
+    }
+
     private void destroyParachute() {
         if (parachute.isEmpty()) return;
         
@@ -242,13 +340,14 @@ public class ParachuteCaseBlockEntity extends SmartBlockEntity implements BlockE
         Level world = this.level;
         if (world != null) {
             BlockPos p = worldPosition;
-            net.minecraft.world.Containers.dropItemStack(world, p.getX(), p.getY(), p.getZ(), new ItemStack(net.minecraft.world.level.block.Blocks.WHITE_WOOL, 12));
+            net.minecraft.world.Containers.dropItemStack(world, p.getX(), p.getY(), p.getZ(), new ItemStack(net.minecraft.world.level.block.Blocks.WHITE_WOOL, 5));
             net.minecraft.world.Containers.dropItemStack(world, p.getX(), p.getY(), p.getZ(), new ItemStack(net.minecraft.world.item.Items.LEAD, 4));
         }
         
         this.parachute = ItemStack.EMPTY;
         this.isFalling = false;
         this.hasLanded = false;
+        this.groundCanopyPos = null;
         setChanged();
         if (level != null) {
              level.setBlock(worldPosition, getBlockState().setValue(ParachuteCaseBlock.HAS_PARACHUTE, false).setValue(ParachuteCaseBlock.OPEN, false), 3);
@@ -265,6 +364,10 @@ public class ParachuteCaseBlockEntity extends SmartBlockEntity implements BlockE
         tag.putBoolean("HasLanded", hasLanded);
         tag.putFloat("WorldGroundY", worldGroundY);
         tag.putFloat("MinLocalY", minLocalY);
+        tag.putFloat("DriftX", driftX);
+        tag.putFloat("DriftZ", driftZ);
+        for (int i = 0; i < 4; i++) tag.putFloat("CornerY" + i, cornerWorldYs[i]);
+        if (groundCanopyPos != null) tag.putLong("GroundCanopyPos", groundCanopyPos.asLong());
     }
 
     @Override
@@ -277,6 +380,10 @@ public class ParachuteCaseBlockEntity extends SmartBlockEntity implements BlockE
         hasLanded = tag.getBoolean("HasLanded");
         worldGroundY = tag.getFloat("WorldGroundY");
         minLocalY = tag.getFloat("MinLocalY");
+        driftX = tag.getFloat("DriftX");
+        driftZ = tag.getFloat("DriftZ");
+        for (int i = 0; i < 4; i++) cornerWorldYs[i] = tag.getFloat("CornerY" + i);
+        if (tag.contains("GroundCanopyPos")) groundCanopyPos = BlockPos.of(tag.getLong("GroundCanopyPos"));
     }
 
     @Override

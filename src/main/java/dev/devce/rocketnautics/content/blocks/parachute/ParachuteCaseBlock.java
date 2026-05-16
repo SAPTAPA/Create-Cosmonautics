@@ -99,14 +99,22 @@ public class ParachuteCaseBlock extends BaseEntityBlock {
             boolean isMoving) {
         if (!level.isClientSide) {
             boolean isPowered = level.hasNeighborSignal(pos);
+            // Only open on pulse, stay open until destroyed (one-time use)
             if (isPowered && !state.getValue(OPEN)) {
                 if (level.getBlockEntity(pos) instanceof ParachuteCaseBlockEntity be && be.hasParachute()) {
                     level.setBlock(pos, state.setValue(OPEN, true), 3);
-                    level.playSound(null, pos, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.BLOCKS, 1.0F, 1.0F);
+                    level.playSound(null, pos, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.BLOCKS, 1.0F, 1.2F);
+                    
+                    // Spawn explosion particles
+                    if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+                        serverLevel.sendParticles(net.minecraft.core.particles.ParticleTypes.EXPLOSION, 
+                            pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, 
+                            5, 0.2, 0.2, 0.2, 0.1);
+                        serverLevel.sendParticles(net.minecraft.core.particles.ParticleTypes.CAMPFIRE_COSY_SMOKE, 
+                            pos.getX() + 0.5, pos.getY() + 0.8, pos.getZ() + 0.5, 
+                            15, 0.3, 0.3, 0.3, 0.05);
+                    }
                 }
-            } else if (!isPowered && state.getValue(OPEN)) {
-                level.setBlock(pos, state.setValue(OPEN, false), 3);
-                level.playSound(null, pos, SoundEvents.IRON_DOOR_CLOSE, SoundSource.BLOCKS, 1.0F, 1.0F);
             }
         }
     }

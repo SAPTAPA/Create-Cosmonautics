@@ -51,7 +51,9 @@ public class ParachuteRenderer extends SafeBlockEntityRenderer<ParachuteCaseBloc
 
         boolean falling = be.isFalling();
         if (dt > 0) {
-            float targetY = falling ? 8.0f : -15.0f; // Fall through ship when collapsed
+            float visualMinY = be.minLocalY;
+            float targetY = falling ? 8.0f : Math.max(-15.0f, visualMinY); // Never fall below ground
+            
             float accel = (targetY - be.canopyY) * (falling ? 0.2f : 0.8f);
             if (!falling)
                 accel -= 0.4f; // Smoother gravity pull when collapsing
@@ -60,8 +62,7 @@ public class ParachuteRenderer extends SafeBlockEntityRenderer<ParachuteCaseBloc
             be.canopyVelocity *= (float) Math.pow(falling ? 0.7 : 0.6, dt);
             be.canopyY += be.canopyVelocity * dt;
 
-            // Clamp canopyY based on ground height (minLocalY)
-            float visualMinY = be.minLocalY;
+            // Clamp canopyY based on ground height (visualMinY)
             if (be.canopyY < visualMinY) {
                 be.canopyY = visualMinY;
                 be.canopyVelocity = 0.0f;
@@ -89,49 +90,87 @@ public class ParachuteRenderer extends SafeBlockEntityRenderer<ParachuteCaseBloc
         invShipRot.transform(localUp);
         localUp.normalize();
 
-        // 3. Canopy center in local space (starts at 0.5, 1.0, 0.5, then goes UP in the
-        // world)
-        Vector3f canopyCenterLocal = new Vector3f(0.5f, 1.0f, 0.5f)
+        // 3. Canopy center in local space
+        Vector3f canopyCenterLocal;
+        if (be.hasLanded) {
+            // Transform world-space drift (X, GroundY, Z) into ship-local space
+            Vector3f driftWorld = new Vector3f(be.driftX, be.minLocalY, be.driftZ);
+            canopyCenterLocal = new Vector3f();
+            invShipRot.transform(driftWorld, canopyCenterLocal);
+        } else {
+            // Flight: follows the 'up' vector
+            canopyCenterLocal = new Vector3f(0.5f, -0.2f, 0.5f)
                 .add(localUp.x() * be.canopyY, localUp.y() * be.canopyY, localUp.z() * be.canopyY);
+        }
 
         // 4. Compute 4 rope attachment corners in local space
         int[][] CORNERS = { { -2, 2 }, { 2, 2 }, { -2, -2 }, { 2, -2 } };
         Vector3f[] cornersLocal = new Vector3f[4];
         for (int r = 0; r < 4; r++) {
-            Vector3f worldOffset = new Vector3f(CORNERS[r][0], 0, CORNERS[r][1]);
+            Vector3f worldOffset;
+            if (be.hasLanded) {
+                // Each rope targets the specific ground height of its corner
+                float localCornerY = be.cornerWorldYs[r] - (float)be.getBlockPos().getY() + 1.0f;
+                worldOffset = new Vector3f(be.driftX + CORNERS[r][0], localCornerY, be.driftZ + CORNERS[r][1]);
+            } else {
+                worldOffset = new Vector3f(CORNERS[r][0], 0, CORNERS[r][1]);
+            }
+            
             Vector3f localOffset = new Vector3f();
             invShipRot.transform(worldOffset, localOffset);
-            cornersLocal[r] = new Vector3f(canopyCenterLocal).add(localOffset);
-        }
-
-        // 5. Render Canopy horizontally in the world
-        ms.pushPose();
-        // Translate to the canopy center
-        ms.translate(canopyCenterLocal.x(), canopyCenterLocal.y(), canopyCenterLocal.z());
-        // Apply inverse ship rotation so the canopy renders aligned to the world axes
-        Quaternionf invShipQuat = new Quaternionf().setFromNormalized(invShipRot);
-        ms.mulPose(invShipQuat);
-
-        BlockRenderDispatcher brd = Minecraft.getInstance().getBlockRenderer();
-        BlockState wool = Blocks.WHITE_WOOL.defaultBlockState();
-
-        // Dome Layer 0 (5x5)
-        for (int x = -CANOPY_R; x <= CANOPY_R; x++) {
-            for (int z = -CANOPY_R; z <= CANOPY_R; z++) {
-                renderBlock(ms, buffer, brd, wool, x, 0, z, light, overlay);
+            
+            if (be.hasLanded) {
+                cornersLocal[r] = localOffset; // already relative to block
+            } else {
+                cornersLocal[r] = new Vector3f(canopyCenterLocal).add(localOffset);
             }
         }
-        // Dome Layer 1 (3x3 top)
-        for (int x = -1; x <= 1; x++) {
-            for (int z = -1; z <= 1; z++) {
-                renderBlock(ms, buffer, brd, wool, x, 1.0f, z, light, overlay);
+
+        // 5. Render Canopy horizontally in the world (Hologram during flight)
+        if (!be.hasLanded) {
+            ms.pushPose();
+            // Translate to the canopy center
+            ms.translate(canopyCenterLocal.x(), canopyCenterLocal.y(), canopyCenterLocal.z());
+            // Apply inverse ship rotation so the canopy renders aligned to the world axes
+            Quaternionf invShipQuat = new Quaternionf().setFromNormalized(invShipRot);
+            ms.mulPose(invShipQuat);
+
+            BlockRenderDispatcher brd = Minecraft.getInstance().getBlockRenderer();
+            BlockState wool = Blocks.WHITE_WOOL.defaultBlockState();
+
+            // Dome Layer 0 (5x5)
+            for (int x = -CANOPY_R; x <= CANOPY_R; x++) {
+                for (int z = -CANOPY_R; z <= CANOPY_R; z++) {
+                    renderBlock(ms, buffer, brd, wool, x, 0, z, light, overlay);
+                }
             }
+            // Dome Layer 1 (3x3 top)
+            for (int x = -1; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    renderBlock(ms, buffer, brd, wool, x, 1.0f, z, light, overlay);
+                }
+            }
+            ms.popPose();
         }
-        ms.popPose();
 
         // 6. Physics and ropes using dynamically calculated corner locations
         float[][][] pts = be.getOrInitPhysicsPoints(cornersLocal, ROPE_SEGS);
-        be.stepPhysics(GRAVITY, DAMPING, cornersLocal, ROPE_SEGS);
+        
+        // Use much higher damping and gravity on landing to make ropes lie flat and still
+        float currentGravity = be.hasLanded ? GRAVITY * 4 : GRAVITY;
+        float currentDamping = be.hasLanded ? 0.4f : DAMPING;
+        
+        // Calculate the ground floor relative to this block
+        float floorY = -0.2f;
+        dev.ryanhcode.sable.sublevel.SubLevel ship = (dev.ryanhcode.sable.sublevel.SubLevel) dev.ryanhcode.sable.Sable.HELPER.getContaining(be.getLevel(), be.getBlockPos());
+        if (ship != null) {
+            double shipY = ship.logicalPose().position().y;
+            float blockWorldY = (float)shipY + be.getBlockPos().getY();
+            float gndY = be.hasLanded ? be.worldGroundY : (be.minLocalY + (float)shipY);
+            floorY = gndY - blockWorldY;
+        }
+        
+        be.stepPhysics(currentGravity, currentDamping, cornersLocal, ROPE_SEGS, be.hasLanded, floorY);
 
         for (int rope = 0; rope < 4; rope++) {
             for (int seg = 0; seg < ROPE_SEGS; seg++) {
@@ -165,7 +204,7 @@ public class ParachuteRenderer extends SafeBlockEntityRenderer<ParachuteCaseBloc
         VertexConsumer vc = buffer.getBuffer(RenderType.entityCutoutNoCull(ROPE_TEX));
         PoseStack.Pose pose = ms.last();
 
-        float w = 0.015f; // thin rope width
+        float w = 0.08f; // extremely thick rope width
         float h = len * 0.5f;
 
         // Map a narrow strip of the brown wool texture to prevent aliasing

@@ -1,4 +1,4 @@
-// 1.21.1	2026-05-11T05:54:40.0606918	Registrate Provider for rocketnautics [Registries, Data Maps, Recipes, Advancements, Loot Tables, Tags (blocks), Tags (enchantments), Tags (items), Tags (fluids), Tags (entity_types), generic_server_provider, generic_client_provider]
+// 1.21.1	2026-05-14T14:37:56.8246621	Registrate Provider for rocketnautics [Registries, Data Maps, Recipes, Advancements, Loot Tables, Tags (blocks), Tags (enchantments), Tags (items), Tags (fluids), Tags (entity_types), generic_server_provider, generic_client_provider]
 4034bd38f796bab50b47094868f3a12780f311a0 data/c/tags/block/ores.json
 4034bd38f796bab50b47094868f3a12780f311a0 data/c/tags/block/ores/titanium.json
 583810354b905e30a40239d70423869999aba616 data/c/tags/block/ores_in_ground/deepslate.json
@@ -28,11 +28,13 @@ bbb6905f4f0bff16eafc34778729fe5349db2933 data/c/tags/item/raw_materials/titanium
 029cd8eaf970eab165b0e14d816423f6837c882d data/c/tags/item/storage_blocks/titanium.json
 f54b3b8427a1710a7b065d1d3cf3435650d5f049 data/c/tags/item/storage_blocks/titanium_alloy.json
 2c22c0665a767b79fd1077e7de75ff4971d0245b data/minecraft/tags/block/beacon_base_blocks.json
-3d2c111d0cff30b71f0cbcfb560a1b888122bec9 data/minecraft/tags/block/mineable/pickaxe.json
+252fa34dbe6d25da2ca84fca3bef052716d2b6a9 data/minecraft/tags/block/mineable/pickaxe.json
 4034bd38f796bab50b47094868f3a12780f311a0 data/minecraft/tags/block/needs_diamond_tool.json
 74ba453807fd76e0d338b2bd26e615e0d553e261 data/minecraft/tags/block/needs_iron_tool.json
 c65054ecd6dfeff08c6a76d186edfa41c61b158e data/rocketnautics/loot_table/blocks/booster_thruster.json
 62f6be740f8f666e65614314b0d9e9ba4ea7e2d3 data/rocketnautics/loot_table/blocks/deepslate_titanium_ore.json
+3c08056c8c35efdfcb7dc5ddda9c3e713297eb92 data/rocketnautics/loot_table/blocks/multi_rope_hub.json
+b4b5530bcc82457e3b4e8b2463d08ce58e8ba9eb data/rocketnautics/loot_table/blocks/parachute_case.json
 c8a3cb83c53263240d528a20b27bcd382bd4aeff data/rocketnautics/loot_table/blocks/raw_titanium_block.json
 b3435872ce02133402567499736d1be95d8c1bc3 data/rocketnautics/loot_table/blocks/rcs_thruster.json
 a6550fdd83f3d4c7c1e0a0ea7e6ee99add13e486 data/rocketnautics/loot_table/blocks/rocket_thruster.json
